@@ -81,8 +81,10 @@ struct OpenPage {
 };
 
 /// One copy of PDFium. PDFium isn't safe to call from several threads, so each copy is used by
-/// one thread at a time; Glance loads two (pdfium.dll, and the same file under a second name, which
-/// Windows loads as a separate copy) so the two pages of a spread are drawn at the same time.
+/// one thread at a time. Glance loads them in pairs (pdfium.dll, and the same file under other
+/// names, which Windows loads as separate copies): a pair draws the two pages of a spread at the
+/// same time, and with two pairs a second spread is drawn alongside, so holding a key down
+/// through a magazine keeps up.
 ///
 /// Some pages take PDFium seconds (DeviceN-coloured photos: a colour formula per pixel). The page
 /// you're waiting for shouldn't queue behind one being drawn ahead, so work is taken one page at
@@ -98,8 +100,15 @@ struct Engine {
     std::list<OpenPage> pages;          // most recent first
 };
 
-constexpr int kEngines = 2;
+constexpr int kEngines = 4;
 Engine g_engines[kEngines];
+
+/// Two copies, or four where there are processors to spare for them (each keeps its own copy
+/// of the open PDF and its last few pages).
+int enginesInUse() {
+    static const int count = std::thread::hardware_concurrency() >= 8 ? 4 : 2;
+    return count;
+}
 
 /// Holds an engine for one step of work.
 class Turn {
@@ -148,15 +157,15 @@ std::wstring dllPath() {
     return Navigator::folderOf(std::wstring(exe, length)) + L"\\pdfium.dll";
 }
 
-/// The second engine's DLL: pdfium.dll copied under another name (Windows would hand back the
-/// already-loaded copy for the same file), refreshed whenever pdfium.dll changes.
-std::wstring secondDllPath() {
+/// Another engine's DLL (`number` 2 and up): pdfium.dll copied under another name (Windows would
+/// hand back the already-loaded copy for the same file), refreshed whenever pdfium.dll changes.
+std::wstring copyDllPath(int number) {
     wchar_t folder[MAX_PATH * 4];
     const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", folder, static_cast<DWORD>(std::size(folder)));
     if (!length || length >= std::size(folder)) return {};
     std::wstring path = std::wstring(folder, length) + L"\\Glance";
     CreateDirectoryW(path.c_str(), nullptr);
-    path += L"\\pdfium-2.dll";
+    path += L"\\pdfium-" + std::to_wstring(number) + L".dll";
     WIN32_FILE_ATTRIBUTE_DATA source{}, copy{};
     if (!GetFileAttributesExW(dllPath().c_str(), GetFileExInfoStandard, &source)) return {};
     const bool current = GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &copy) &&
@@ -170,8 +179,9 @@ std::wstring secondDllPath() {
 const Api* api(Engine& engine) {
     if (engine.loaded || engine.loadFailed) return engine.loaded ? &engine.api : nullptr;
     const double start = nowMs();
-    const bool first = &engine == &g_engines[0];
-    const std::wstring file = first ? dllPath() : secondDllPath();
+    const int number = static_cast<int>(&engine - g_engines) + 1;
+    const bool first = number == 1;
+    const std::wstring file = first ? dllPath() : copyDllPath(number);
     HMODULE module = file.empty() ? nullptr : LoadLibraryExW(file.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     Api& loaded = engine.api;
     bool ok = module != nullptr;
@@ -193,27 +203,31 @@ const Api* api(Engine& engine) {
     find(loaded.renderPage, "FPDF_RenderPageBitmap");
     if (!ok) {
         engine.loadFailed = true;
-        trace(first ? "pdfium.dll missing or unusable" : "second PDFium copy unavailable: one page at a time");
+        trace(first ? "pdfium.dll missing or unusable" : "a PDFium copy is unavailable: fewer pages at a time");
         return nullptr;
     }
     loaded.initLibrary();
     engine.loaded = true;
     char line[64];
-    snprintf(line, sizeof(line), "PDFium copy %d loaded in %.0f ms", first ? 1 : 2, nowMs() - start);
+    snprintf(line, sizeof(line), "PDFium copy %d loaded in %.0f ms", number, nowMs() - start);
     trace(line);
     return &engine.api;
 }
 
-/// The engine that draws `page` (1-based): left pages on one, right pages on the other, so each
-/// keeps its own pages open. Everything goes to the first if the second can't load.
+/// The engine that draws `page` (1-based): left pages on one of a pair, right pages on the other,
+/// and with four, alternate spreads on alternate pairs (pages 2-3 on one, 4-5 on the other...),
+/// so each keeps its own pages open. A copy that can't load passes its pages to the first pair.
 Engine& engineFor(int page) {
-    Engine& second = g_engines[1];
-    if (page % 2 == 0) return g_engines[0];
-    {
-        std::lock_guard lock(second.lock);
-        if (api(second)) return second;
-    }
-    return g_engines[0];
+    auto usable = [](Engine& engine) {
+        std::lock_guard lock(engine.lock);
+        return api(engine) != nullptr;
+    };
+    const int pair = enginesInUse() >= 4 ? (page / 2) % 2 : 0;
+    Engine& left = g_engines[pair * 2];
+    Engine& right = g_engines[pair * 2 + 1];
+    if (page % 2 == 0) return pair == 0 || usable(left) ? left : g_engines[0];
+    if (usable(right)) return right;
+    return pair == 0 || !usable(g_engines[1]) ? g_engines[0] : g_engines[1];
 }
 
 // Passwords live apart from the engines so the UI never waits behind a slow page to check them.
