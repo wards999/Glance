@@ -29,9 +29,12 @@ private final class ViewerWindow: NSWindow {
     /// The picture fills the window, under a see-through title bar, and newer macOS passes clicks
     /// there on to it, so a drag panned or zoomed the picture instead of moving the window. A
     /// press on the title bar strip (not its buttons) moves the window, whatever is beneath.
+    /// The window's top edge and corners stay macOS's, for resizing: taking those too moved the
+    /// window instead, and dragging it to the top of the screen made macOS fill the screen.
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown, styleMask.contains(.titled), !styleMask.contains(.fullScreen),
-           event.locationInWindow.y >= contentLayoutRect.maxY, !overTitleBarButton(event.locationInWindow) {
+           event.locationInWindow.y >= contentLayoutRect.maxY, !overTitleBarButton(event.locationInWindow),
+           !inResizeEdge(event.locationInWindow) {
             if event.clickCount == 2 {
                 titleBarDoubleClick()
             } else {
@@ -40,6 +43,13 @@ private final class ViewerWindow: NSWindow {
             return
         }
         super.sendEvent(event)
+    }
+
+    /// Within the band along the window's edges where macOS resizes it (wider on recent macOS).
+    private func inResizeEdge(_ point: NSPoint) -> Bool {
+        guard styleMask.contains(.resizable) else { return false }
+        let edge: CGFloat = 8
+        return point.y >= frame.height - edge || point.x <= edge || point.x >= frame.width - edge
     }
 
     private func overTitleBarButton(_ point: NSPoint) -> Bool {
