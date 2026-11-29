@@ -25,47 +25,21 @@ private final class AnimationToken {
 private final class ViewerWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+}
 
-    /// The picture fills the window, under a see-through title bar, and newer macOS passes clicks
-    /// there on to it, so a drag panned or zoomed the picture instead of moving the window. A
-    /// press on the title bar strip (not its buttons) moves the window, whatever is beneath.
-    /// The window's top edge and corners stay macOS's, for resizing: taking those too moved the
-    /// window instead, and dragging it to the top of the screen made macOS fill the screen.
-    override func sendEvent(_ event: NSEvent) {
-        if event.type == .leftMouseDown, styleMask.contains(.titled), !styleMask.contains(.fullScreen),
-           event.locationInWindow.y >= contentLayoutRect.maxY, !overTitleBarButton(event.locationInWindow),
-           !inResizeEdge(event.locationInWindow) {
-            if event.clickCount == 2 {
-                titleBarDoubleClick()
-            } else {
-                performDrag(with: event)
-            }
-            return
+/// The window's content: the picture, filling the window under a see-through title bar.
+///
+/// Newer macOS passes clicks in that title bar on to whatever is beneath it, so a drag there panned
+/// or zoomed the picture instead of moving the window. Nothing in here answers for the title bar
+/// strip, so macOS handles it exactly as in any other window: moving, the top edge and corners
+/// for resizing, double-click, and tiling (a window filled to the screen lets go when dragged).
+private final class ViewerContentView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if let window, window.styleMask.contains(.titled), !window.styleMask.contains(.fullScreen),
+           convert(point, from: superview).y >= window.contentLayoutRect.maxY {
+            return nil
         }
-        super.sendEvent(event)
-    }
-
-    /// Within the band along the window's edges where macOS resizes it (wider on recent macOS).
-    private func inResizeEdge(_ point: NSPoint) -> Bool {
-        guard styleMask.contains(.resizable) else { return false }
-        let edge: CGFloat = 8
-        return point.y >= frame.height - edge || point.x <= edge || point.x >= frame.width - edge
-    }
-
-    private func overTitleBarButton(_ point: NSPoint) -> Bool {
-        [.closeButton, .miniaturizeButton, .zoomButton].contains { (kind: NSWindow.ButtonType) in
-            guard let button = standardWindowButton(kind), !button.isHidden else { return false }
-            return button.convert(button.bounds, to: nil).insetBy(dx: -2, dy: -2).contains(point)
-        }
-    }
-
-    /// What a double-click on a title bar does, as chosen in System Settings > Desktop & Dock.
-    private func titleBarDoubleClick() {
-        switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
-        case "Minimize": miniaturize(nil)
-        case "None": break
-        default: zoom(nil)
-        }
+        return super.hitTest(point)
     }
 }
 
@@ -354,7 +328,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenu
     }
 
     private func buildViews(in window: NSWindow) {
-        let content = NSView()
+        let content = ViewerContentView()
         window.contentView = content
 
         imageView.frame = content.bounds
