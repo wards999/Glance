@@ -27,22 +27,6 @@ private final class ViewerWindow: NSWindow {
     override var canBecomeMain: Bool { true }
 }
 
-/// The window's content: the picture, filling the window under a see-through title bar.
-///
-/// Newer macOS passes clicks in that title bar on to whatever is beneath it, so a drag there panned
-/// or zoomed the picture instead of moving the window. Nothing in here answers for the title bar
-/// strip, so macOS handles it exactly as in any other window: moving, the top edge and corners
-/// for resizing, double-click, and tiling (a window filled to the screen lets go when dragged).
-private final class ViewerContentView: NSView {
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        if let window, window.styleMask.contains(.titled), !window.styleMask.contains(.fullScreen),
-           convert(point, from: superview).y >= window.contentLayoutRect.maxY {
-            return nil
-        }
-        return super.hitTest(point)
-    }
-}
-
 final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation, NSMenuDelegate, ImageViewDelegate, VideoViewDelegate {
     private let imageView = ImageView(frame: .zero)
     private let infoBox = NSView()
@@ -124,7 +108,11 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         let frame = visible.insetBy(dx: visible.width * 0.1, dy: visible.height * 0.1)
         let window = ViewerWindow(
             contentRect: frame,
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            // A real title bar, with the picture below it rather than under it: newer macOS passes
+            // clicks in a see-through title bar on to the view beneath, so the window couldn't be
+            // moved or resized from there. Left alone, macOS moves, resizes, tiles and
+            // double-clicks it as in any other app. (It still looks see-through: same colour.)
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
@@ -328,7 +316,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenu
     }
 
     private func buildViews(in window: NSWindow) {
-        let content = ViewerContentView()
+        let content = NSView()
         window.contentView = content
 
         imageView.frame = content.bounds
