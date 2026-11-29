@@ -93,6 +93,8 @@ private:
     void onDecoded(std::unique_ptr<DecodeResult> result);
     void prefetchNeighbors();
     void requestResolutionIfNeeded();
+    /// The decode size (long side) that shows `image` sharp at `zoom`.
+    static UINT sharpLevel(const Decoded& image, double zoom);
     DecodeRequest openingRequest() const;
     void scanFolder(const std::wstring& folder, const std::wstring& selected);
     void go(int delta);
@@ -308,6 +310,7 @@ private:
     POINT hiddenAt_{};  // screen position when the pointer was hidden
     POINT lastMouse_{-1, -1};
     ComPtr<IDWriteTextFormat> iconFormat_;
+    ComPtr<IDWriteTextFormat> tipFormat_;  // the control bar's button names
     UINT iconFormatDpi_ = 0;
 
     std::unique_ptr<VideoPlayer> video_;

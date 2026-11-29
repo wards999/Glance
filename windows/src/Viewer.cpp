@@ -1723,6 +1723,10 @@ bool Viewer::ensureIconFont() {
     if (!iconFormat_) return false;
     iconFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     iconFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    tipFormat_.reset();
+    dwrite_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                              12.0f * dpi / 96.0f, L"", tipFormat_.put());
+    if (tipFormat_) tipFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     iconFormatDpi_ = dpi;
     return true;
 }
@@ -1790,6 +1794,27 @@ void Viewer::drawControlBar() {
         const wchar_t* glyph;
         bool text;
     };
+    // What each button does, with its key, shown over the button under the mouse.
+    const bool pdf = showingPdf();
+    auto tip = [&](int command) -> const wchar_t* {
+        switch (command) {
+        case CmdPreviousFile: return pdf ? L"Previous file (Ctrl+Page Up)" : L"Previous file (Page Up)";
+        case CmdNextFile: return pdf ? L"Next file (Ctrl+Page Down)" : L"Next file (Page Down)";
+        case CmdPrevious: return L"Previous page (Page Up)";
+        case CmdNext: return L"Next page (Page Down)";
+        case CmdRotateLeft: return L"Rotate left (L)";
+        case CmdRotateRight: return L"Rotate right (R)";
+        case CmdZoomOut: return L"Zoom out (-)";
+        case CmdZoomIn: return L"Zoom in (+)";
+        case CmdFit: return L"Fit to window (0)";
+        case CmdActual: return L"Actual size (1)";
+        case CmdInfo: return L"Picture info (F2)";
+        case CmdAdjustments: return L"Adjustments (E)";
+        case CmdSlideshow: return slideshow_ ? L"Stop slideshow (S)" : L"Start slideshow (S)";
+        case CmdFullScreen: return fullScreen_ ? L"Leave full screen (F11)" : L"Full screen (F11)";
+        default: return nullptr;
+        }
+    };
     // Previous and next file look the same everywhere (|< >|, as on the video bar); in a PDF,
     // page arrows go between them.
     std::vector<Button> buttons = {
@@ -1835,6 +1860,27 @@ void Viewer::drawControlBar() {
             textFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             textFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
+    }
+
+    // The hovered button's name, in a small label just above the bar (kept inside the window).
+    const wchar_t* name = barHover_ >= 0 && barHover_ < static_cast<int>(barButtons_.size())
+                              ? tip(barButtons_[barHover_].command) : nullptr;
+    ComPtr<IDWriteTextLayout> layout;
+    if (name && tipFormat_ &&
+        SUCCEEDED(dwrite_->CreateTextLayout(name, static_cast<UINT32>(wcslen(name)), tipFormat_.get(), 1000 * scale,
+                                            100 * scale, layout.put()))) {
+        DWRITE_TEXT_METRICS metrics{};
+        layout->GetMetrics(&metrics);
+        const float padX = 8 * scale, padY = 4 * scale;
+        const float boxWidth = metrics.width + padX * 2, boxHeight = metrics.height + padY * 2;
+        const D2D1_RECT_F& button = barButtons_[barHover_].rect;
+        const float centre = (button.left + button.right) / 2;
+        const float boxLeft = std::clamp(centre - boxWidth / 2, 4 * scale, std::max(4 * scale, static_cast<float>(width) - boxWidth - 4 * scale));
+        const float boxTop = top - 6 * scale - boxHeight;
+        const D2D1_ROUNDED_RECT box{{boxLeft, boxTop, boxLeft + boxWidth, boxTop + boxHeight}, 5 * scale, 5 * scale};
+        context_->FillRoundedRectangle(&box, overlayBrush_.get());
+        context_->FillRoundedRectangle(&box, overlayBrush_.get());  // twice: easier to read over a bright picture
+        context_->DrawTextLayout({boxLeft + padX, boxTop + padY}, layout.get(), brush_.get());
     }
 }
 
@@ -2270,6 +2316,19 @@ void Viewer::showCurrent() {
         waiting_ = false;
         busy_ = false;
         KillTimer(hwnd_, kBusyTimer);
+        // Turning a page while zoomed in: the page as sharp as the zoom needs, when it was
+        // rendered ahead too (prefetchNeighbors), rather than the fitted one enlarged.
+        if (carryZoom_ && hit->info.isPdf) {
+            const UINT level = sharpLevel(*hit, carriedZoom_);
+            const DecodeKey sharpKey = keyFor(*path, frame_, DecodeRequest{0, 0, level});
+            if (level > hit->longSide()) {
+                if (auto sharp = pipeline_->cached(sharpKey)) {
+                    show(sharpKey, sharp, true);
+                    prefetchNeighbors();
+                    return;
+                }
+            }
+        }
         show(key, hit, true);
         prefetchNeighbors();
         return;
@@ -2376,6 +2435,7 @@ void Viewer::onDecoded(std::unique_ptr<DecodeResult> result) {
     }
     if (current_ && !edited_ && result->key == levelKey_ && result->image->longSide() > current_->longSide()) {
         show(result->key, result->image, false);  // sharper pixels for the zoomed view
+        if (showingPdf()) prefetchNeighbors();     // and the pages either side at that zoom
         return;
     }
     // Decoded ahead: upload it now, while idle, so showing it later is only a draw.
@@ -2420,6 +2480,18 @@ void Viewer::prefetchNeighbors() {
             key = keyFor(*path, 0, request);
         }
         if (std::find(keys.begin(), keys.end(), key) == keys.end()) keys.push_back(key);
+    }
+    // Reading a PDF zoomed in: the next two screens and the one behind at that zoom too, first,
+    // so a page turn lands on sharp pages instead of waiting for them (about 64 MB each for a
+    // magazine spread at 2.5x, so only these three).
+    if (pdf && current_ && !edited_ && zoomMode_ == ZoomMode::Custom && std::min(zoom_, 1.0) > fitZoom() * 1.02) {
+        const DecodeRequest sharp{0, 0, sharpLevel(*current_, zoom_)};
+        std::vector<DecodeKey> zoomed;
+        for (int offset : {direction_, 2 * direction_, -direction_}) {
+            const long long page = static_cast<long long>(frame_) + offset;
+            if (page >= 0 && page < static_cast<long long>(pdfScreens_)) zoomed.push_back(keyFor(*now, static_cast<UINT>(page), sharp));
+        }
+        keys.insert(keys.begin(), zoomed.begin(), zoomed.end());
     }
     prefetchKeys_ = keys;
     pipeline_->prefetch(keys);
@@ -2533,6 +2605,11 @@ bool Viewer::videoKey(WPARAM key, bool control, bool shift) {
     return true;
 }
 
+UINT Viewer::sharpLevel(const Decoded& image, double zoom) {
+    const UINT full = image.info.longSide();
+    return Decoder::halvingLevel(full, static_cast<UINT>(std::ceil(full * std::min(zoom, 1.0))));
+}
+
 void Viewer::requestResolutionIfNeeded() {
     if (!current_ || edited_ || animation_ || (current_->info.isGif && current_->info.frameCount > 1)) return;
     const UINT full = current_->info.longSide();
@@ -2540,7 +2617,7 @@ void Viewer::requestResolutionIfNeeded() {
     if (have >= full) return;
     const double needed = full * std::min(zoom_, 1.0);
     if (needed <= have * 1.02) return;
-    UINT level = Decoder::halvingLevel(full, static_cast<UINT>(std::ceil(needed)));
+    UINT level = sharpLevel(*current_, zoom_);
     if (level <= requestedLevel_ || level <= have) return;
     requestedLevel_ = level;
     levelKey_ = keyFor(current_->info.path, current_->frame, DecodeRequest{0, 0, level});
@@ -2609,6 +2686,16 @@ void Viewer::carryZoomForPageTurn(bool forward) {
 void Viewer::viewSize(double& width, double& height) const {
     RECT client{};
     GetClientRect(hwnd_, &client);
+    if (!IsWindowVisible(hwnd_) && (settings_.startFullScreen() || settings_.maximized)) {
+        // Starting up: the file is opened before the window is shown, so measure for the size it's
+        // about to be. Otherwise the first page fits the saved window, and is drawn again (and
+        // visibly swapped) a moment later when the window goes full screen or maximised.
+        MONITORINFO monitor{sizeof(monitor)};
+        if (GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &monitor)) {
+            client = settings_.startFullScreen() ? monitor.rcMonitor : monitor.rcWork;
+            if (!settings_.startFullScreen()) client.bottom -= GetSystemMetrics(SM_CYCAPTION);  // the title bar
+        }
+    }
     width = std::max<LONG>(client.right - client.left, 1);
     height = std::max<LONG>(client.bottom - client.top, 1);
 }
