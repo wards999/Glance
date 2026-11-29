@@ -25,6 +25,38 @@ private final class AnimationToken {
 private final class ViewerWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+
+    /// The picture fills the window, under a see-through title bar, and newer macOS passes clicks
+    /// there on to it, so a drag panned or zoomed the picture instead of moving the window. A
+    /// press on the title bar strip (not its buttons) moves the window, whatever is beneath.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, styleMask.contains(.titled), !styleMask.contains(.fullScreen),
+           event.locationInWindow.y >= contentLayoutRect.maxY, !overTitleBarButton(event.locationInWindow) {
+            if event.clickCount == 2 {
+                titleBarDoubleClick()
+            } else {
+                performDrag(with: event)
+            }
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    private func overTitleBarButton(_ point: NSPoint) -> Bool {
+        [.closeButton, .miniaturizeButton, .zoomButton].contains { (kind: NSWindow.ButtonType) in
+            guard let button = standardWindowButton(kind), !button.isHidden else { return false }
+            return button.convert(button.bounds, to: nil).insetBy(dx: -2, dy: -2).contains(point)
+        }
+    }
+
+    /// What a double-click on a title bar does, as chosen in System Settings > Desktop & Dock.
+    private func titleBarDoubleClick() {
+        switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+        case "Minimize": miniaturize(nil)
+        case "None": break
+        default: zoom(nil)
+        }
+    }
 }
 
 final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation, NSMenuDelegate, ImageViewDelegate, VideoViewDelegate {
@@ -253,6 +285,9 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         window.setFrameAutosaveName("")
         applyFullScreenPresentation()
         window.styleMask = [.borderless]
+        // The shadow carries the thin light outline macOS draws round windows, which showed as a
+        // white border round the screen.
+        window.hasShadow = false
         window.setFrame(screen.frame, display: true)
         window.makeFirstResponder(imageView)
     }
@@ -302,6 +337,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         NSApp.presentationOptions = []
         window.styleMask = windowedStyle
         window.titlebarAppearsTransparent = true
+        window.hasShadow = true
         window.setFrame(frame, display: true)
         window.setFrameAutosaveName(Self.frameAutosaveName)
         window.makeFirstResponder(imageView)
