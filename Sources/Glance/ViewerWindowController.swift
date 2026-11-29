@@ -961,6 +961,10 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenu
     // MARK: - Navigation
 
     private func go(_ delta: Int) {
+        // A held key repeats faster than pages can be drawn once you're past those drawn ahead,
+        // and each repeat moved on from the page still on its way, skipping it. A repeat now
+        // waits until the page is on screen, so holding the key shows every page, as fast as it can.
+        if keyRepeating && foregroundKey != nil { return }
         direction = delta < 0 ? -1 : 1
         // Between a PDF and the file next to it, whichever way, comes the end page, and that's as far
         // as next/previous go: the other file is a button there, or ⌥↓, so you never land in (or

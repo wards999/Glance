@@ -2145,6 +2145,11 @@ DecodeRequest Viewer::openingRequest() const {
 }
 
 void Viewer::go(int delta) {
+    // A held key repeats faster than pages can be drawn once you're past those drawn ahead. Each
+    // repeat moved on from the page still on its way, so nothing new appeared until you let go,
+    // and then you'd skipped them all. Now a repeat waits for the page to be on screen: holding
+    // the key goes through the pages as fast as they can be shown, every one of them.
+    if (keyRepeating_ && waiting_) return;
     trace(delta > 0 ? "go: next" : "go: previous");
     direction_ = delta < 0 ? -1 : 1;
     // Between a PDF and the file next to it, whichever way, comes the end page, and that's as far
