@@ -127,6 +127,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         super.init(window: window)
         window.delegate = self
         window.setFrameAutosaveName(Self.frameAutosaveName)
+        fitOnScreen()
         buildViews(in: window)
         applySettings()
         settingsObserver = NotificationCenter.default.addObserver(forName: Settings.didChange, object: nil, queue: nil) { [weak self] _ in
@@ -312,8 +313,27 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         window.hasShadow = true
         window.setFrame(frame, display: true)
         window.setFrameAutosaveName(Self.frameAutosaveName)
+        fitOnScreen()
         window.makeFirstResponder(imageView)
     }
+
+    /// A window (not full screen) fits inside the screen's visible area, under the menu bar and
+    /// above the Dock. A size saved taller than that (from a window that had been filled to the
+    /// screen) made macOS push it back under the menu bar after every move, with its bottom, and
+    /// the control bar, off the screen.
+    private func fitOnScreen() {
+        guard let window, !isInstantFullScreen, !window.styleMask.contains(.fullScreen),
+              let visible = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
+        var frame = window.frame
+        frame.size.width = min(frame.width, visible.width)
+        frame.size.height = min(frame.height, visible.height)
+        frame.origin.x = min(max(frame.minX, visible.minX), visible.maxX - frame.width)
+        frame.origin.y = min(max(frame.minY, visible.minY), visible.maxY - frame.height)
+        if frame != window.frame { window.setFrame(frame, display: true) }
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) { fitOnScreen() }
+    func windowDidChangeScreen(_ notification: Notification) { fitOnScreen() }
 
     private func buildViews(in window: NSWindow) {
         let content = NSView()
