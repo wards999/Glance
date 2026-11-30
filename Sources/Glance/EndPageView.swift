@@ -48,6 +48,12 @@ final class EndPageView: NSView {
         keys.textColor = NSColor.white.withAlphaComponent(0.6)
         keys.alignment = .center
         keys.isSelectable = false
+        // The text wraps or gives way rather than setting how small the window can be (a long file
+        // name would otherwise hold the window wide).
+        for text in [label, keys] {
+            text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            text.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        }
         texts.orientation = .vertical
         texts.alignment = .centerX
         texts.spacing = 14
@@ -61,8 +67,11 @@ final class EndPageView: NSView {
         // exception) a constraint between views with no common ancestor. show() sets the order.
         covers.addArrangedSubview(origin)
         covers.addArrangedSubview(destination)
+        // Only a wish, weaker than resizing the window (510): at 750 it set the window's smallest
+        // size, 420 / 0.45 = 933 points tall, even while this page was hidden, so on a laptop the
+        // window was stuck at the screen's full height (or taller) and couldn't be resized.
         let height = destination.heightAnchor.constraint(equalToConstant: 420)
-        height.priority = .defaultHigh
+        height.priority = .defaultLow
         NSLayoutConstraint.activate([
             covers.centerXAnchor.constraint(equalTo: centerXAnchor),
             covers.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -30),
