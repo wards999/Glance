@@ -410,7 +410,9 @@ enum ParameterStore {
     }
 }
 
-/// Where you were in each PDF, so it opens there next time.
+/// Where you were in each PDF, so it opens there next time. Kept under a key from the file's
+/// contents (contentKey), so a PDF moved or renamed still opens where you left it. Places saved by
+/// older Glances under the file's path move across when it next opens.
 enum PDFPlaces {
     struct Place {
         var page = 0      // the first page on screen
@@ -421,9 +423,78 @@ enum PDFPlaces {
     }
 
     private static let key = "pdfPlaces"
+    private static let chunk: UInt64 = 64 * 1024
+
+    private struct Known {
+        let size: UInt64
+        let modified: Date
+        let key: String
+    }
+    /// Worked out this session, by path.
+    private static var known: [String: Known] = [:]
+    private static let knownLock = NSLock()
+
+    /// The file's size and a hash (FNV-1a) of its first and last 64 KB, the parts PDF readers look
+    /// at first when opening it, so normally already in memory: e.g. "h1a2b3c-0123456789abcdef",
+    /// the same as on Windows. Nil if the file can't be read. Worked out once per file while its
+    /// size and date stay the same.
+    static func contentKey(for url: URL) -> String? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = (attributes[.size] as? NSNumber)?.uint64Value,
+              let modified = attributes[.modificationDate] as? Date else { return nil }
+        knownLock.lock()
+        if let cached = known[url.path], cached.size == size, cached.modified == modified {
+            knownLock.unlock()
+            return cached.key
+        }
+        knownLock.unlock()
+        let start = Date()
+        guard let file = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? file.close() }
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        func add(_ data: Data) {
+            data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+                for byte in bytes { hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3 }
+            }
+        }
+        // The size (8 bytes, low first), then the first and last 64 KB (the whole file, once, if smaller).
+        add(Data((0..<8).map { UInt8(truncatingIfNeeded: size >> (8 * UInt64($0))) }))
+        do {
+            if size <= 2 * chunk {
+                guard let all = try file.read(upToCount: Int(size)), all.count == Int(size) else { return nil }
+                add(all)
+            } else {
+                guard let head = try file.read(upToCount: Int(chunk)), head.count == Int(chunk) else { return nil }
+                try file.seek(toOffset: size - chunk)
+                guard let tail = try file.read(upToCount: Int(chunk)), tail.count == Int(chunk) else { return nil }
+                add(head)
+                add(tail)
+            }
+        } catch {
+            return nil
+        }
+        let key = "h" + String(size, radix: 16) + "-" + String(format: "%016llx", hash)
+        if ProcessInfo.processInfo.environment["GLANCE_TRACE"] != nil {
+            // Run from Terminal with GLANCE_TRACE=1 to see what this costs when a PDF opens.
+            let line = String(format: "PDF place key worked out in %.2f ms\n", Date().timeIntervalSince(start) * 1000)
+            FileHandle.standardError.write(Data(line.utf8))
+        }
+        knownLock.lock()
+        known[url.path] = Known(size: size, modified: modified, key: key)
+        knownLock.unlock()
+        return key
+    }
 
     static func place(for url: URL) -> Place? {
-        guard let saved = UserDefaults.standard.dictionary(forKey: key)?[url.path] as? [String: Any],
+        guard let id = contentKey(for: url) else { return nil }
+        var all = UserDefaults.standard.dictionary(forKey: key) ?? [:]
+        if all[id] == nil, let old = all[url.path] {
+            // Saved by an older Glance under the file's path: move it to the contents' key.
+            all[id] = old
+            all[url.path] = nil
+            UserDefaults.standard.set(all, forKey: key)
+        }
+        guard let saved = all[id] as? [String: Any],
               let page = saved["page"] as? Int, let screen = saved["screen"] as? Int,
               let layout = saved["layout"] as? String else { return nil }
         var place = Place(page: page, screen: screen, layout: layout)
@@ -442,7 +513,9 @@ enum PDFPlaces {
             entry["centerX"] = view.centerX
             entry["centerY"] = view.centerY
         }
-        all[url.path] = place.screen > 0 || place.view != nil ? entry : nil
+        // An entry an older Glance saved under the path goes either way: this one replaces it.
+        all[url.path] = nil
+        if let id = contentKey(for: url) { all[id] = place.screen > 0 || place.view != nil ? entry : nil }
         UserDefaults.standard.set(all, forKey: key)
     }
 }

@@ -15,8 +15,15 @@ void clear(const std::wstring& path);
 
 }  // namespace ParameterStore
 
-/// Where you were in each PDF, so it opens there next time. Stored in Pages.ini, beside Glance.ini.
+/// Where you were in each PDF, so it opens there next time. Stored in Pages.ini, beside Glance.ini,
+/// under a key from the file's contents (contentKey), so a PDF moved or renamed still opens where
+/// you left it. Places saved by older Glances under the file's path move across when it next opens.
 namespace PdfPlaces {
+
+/// The file's size and a hash of its first and last 64 KB (the parts PDFium reads first when
+/// opening it, so normally already in memory), e.g. "h1a2b3c-0123456789abcdef". The same on the
+/// Mac. Empty if the file can't be read. Worked out once per file while its size and date stay put.
+std::wstring contentKey(const std::wstring& path);
 
 struct Place {
     int page = 1;    // the first page on screen (1-based)

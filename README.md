@@ -58,6 +58,8 @@ top for a few seconds, and at the zoom you left it at and, zoomed in, the same p
 is saved when you close Glance on a PDF (the close box, Escape, quitting), and used when you open
 that PDF itself. Moving on from a PDF to another file forgets its place, and moving to a PDF from
 another file (Next document, the next-file keys) opens it at its first page, or going back, its last.
+The place belongs to the file's contents, not its name or folder, so a PDF you move or rename still
+opens where you left it (an edited PDF, with saved notes say, starts again at page 1).
 
 **Turning pages.** Next and previous turn a PDF's pages. After the last page comes a page between
 documents, so it's obvious one has ended: both covers side by side in reading order, the next
